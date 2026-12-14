@@ -39,13 +39,15 @@ export default function CousinGift() {
   const currentVolRef = useRef(0);
   const maxVolRef = useRef(45);
   const isMutedRef = useRef(false);
+  const currentTrackKeyRef = useRef<string>("");
 
-  // Lightweight synthesized SFX via Web Audio API (instant, zero latency)
   const playSfx = (type: SfxType) => {
     if (isMutedRef.current || maxVolRef.current === 0) return;
     try {
       const AudioCtx =
-        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
       if (!audioCtxRef.current) {
         audioCtxRef.current = new AudioCtx();
       }
@@ -56,7 +58,6 @@ export default function CousinGift() {
       const masterGain = (maxVolRef.current / 100) * 0.25;
 
       if (type === "open") {
-        // Warm 3-note rising chime (C5 - E5 - G5)
         const notes = [523.25, 659.25, 783.99];
         notes.forEach((freq, i) => {
           const osc = ctx.createOscillator();
@@ -65,8 +66,14 @@ export default function CousinGift() {
           osc.frequency.setValueAtTime(freq, now + i * 0.08);
 
           gain.gain.setValueAtTime(0.001, now + i * 0.08);
-          gain.gain.exponentialRampToValueAtTime(masterGain, now + i * 0.08 + 0.03);
-          gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.08 + 0.45);
+          gain.gain.exponentialRampToValueAtTime(
+            masterGain,
+            now + i * 0.08 + 0.03
+          );
+          gain.gain.exponentialRampToValueAtTime(
+            0.0001,
+            now + i * 0.08 + 0.45
+          );
 
           osc.connect(gain);
           gain.connect(ctx.destination);
@@ -74,7 +81,6 @@ export default function CousinGift() {
           osc.stop(now + i * 0.08 + 0.48);
         });
       } else if (type === "next" || type === "back") {
-        // Soft airy slide sweep
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = "triangle";
@@ -93,7 +99,6 @@ export default function CousinGift() {
         osc.start(now);
         osc.stop(now + 0.18);
       } else if (type === "pop") {
-        // Crisp bubbly tap pop
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = "sine";
@@ -110,7 +115,7 @@ export default function CousinGift() {
         osc.stop(now + 0.1);
       }
     } catch {
-      // Ignore audio context restrictions if blocked
+      // Ignore if blocked
     }
   };
 
@@ -191,12 +196,28 @@ export default function CousinGift() {
     url: string,
     startSec: number,
     durationSec: number,
-    onDone?: () => void
+    onDone?: () => void,
+    forceRestart = false
   ) => {
-    clearAllTimers();
     const videoId = extractYouTubeId(url);
+    const start = Math.max(0, Number(startSec) || 0);
+    const duration = Math.max(2, Number(durationSec) || 30);
+    const trackKey = videoId ? `${videoId}-${start}-${duration}` : "";
+
+    // Keep playing seamlessly if the exact same background song is already active
+    if (
+      !forceRestart &&
+      trackKey &&
+      iframeUrl &&
+      currentTrackKeyRef.current === trackKey
+    ) {
+      return;
+    }
+
+    clearAllTimers();
 
     if (!videoId) {
+      currentTrackKeyRef.current = "";
       if (iframeUrl && currentVolRef.current > 2) {
         fadeVolumeTo(0, 350, () => setIframeUrl(""));
       } else {
@@ -206,11 +227,9 @@ export default function CousinGift() {
       return;
     }
 
-    const start = Math.max(0, Number(startSec) || 0);
-    const duration = Math.max(2, Number(durationSec) || 30);
-
     const launchIframe = () => {
       currentVolRef.current = 0;
+      currentTrackKeyRef.current = trackKey;
       const embedBase = ["https://www.", "youtube.com", "/embed/"].join("");
       const params = new URLSearchParams({
         autoplay: "1",
@@ -240,6 +259,7 @@ export default function CousinGift() {
       stopTimerRef.current = setTimeout(() => {
         setIframeUrl("");
         currentVolRef.current = 0;
+        currentTrackKeyRef.current = "";
         if (onDone) onDone();
       }, duration * 1000);
     };
@@ -251,7 +271,11 @@ export default function CousinGift() {
     }
   };
 
-  const triggerAudioForSlide = (slide: SlideRecord | undefined, itemIdx = 0) => {
+  const triggerAudioForSlide = (
+    slide: SlideRecord | undefined,
+    itemIdx = 0,
+    forceRestart = false
+  ) => {
     if (!slide) return;
     const items: SlideSubItem[] = Array.isArray(slide.characters)
       ? slide.characters
@@ -262,7 +286,9 @@ export default function CousinGift() {
         playSmoothClip(
           chosen.youtubeUrl,
           chosen.startSeconds,
-          chosen.durationSeconds
+          chosen.durationSeconds,
+          undefined,
+          forceRestart
         );
         return;
       }
@@ -270,7 +296,9 @@ export default function CousinGift() {
     playSmoothClip(
       slide.youtube_url,
       slide.start_seconds,
-      slide.duration_seconds
+      slide.duration_seconds,
+      undefined,
+      forceRestart
     );
   };
 
@@ -279,7 +307,7 @@ export default function CousinGift() {
     setStarted(true);
     setCurrentIndex(0);
     setSubIndex(0);
-    triggerAudioForSlide(slides[0], 0);
+    triggerAudioForSlide(slides[0], 0, true);
   };
 
   const handleChangeSlide = (nextIdx: number, sfx: SfxType = "next") => {
@@ -287,13 +315,13 @@ export default function CousinGift() {
     setActiveVoiceIndex(null);
     setSubIndex(0);
     setCurrentIndex(nextIdx);
-    triggerAudioForSlide(slides[nextIdx], 0);
+    triggerAudioForSlide(slides[nextIdx], 0, false);
   };
 
   const handleChangeCarouselItem = (nextSubIdx: number) => {
     playSfx("pop");
     setSubIndex(nextSubIdx);
-    triggerAudioForSlide(slides[currentIndex], nextSubIdx);
+    triggerAudioForSlide(slides[currentIndex], nextSubIdx, false);
   };
 
   const playCharacterVoice = (
@@ -304,9 +332,15 @@ export default function CousinGift() {
   ) => {
     playSfx("pop");
     setActiveVoiceIndex(idx);
-    playSmoothClip(url, startSec, durationSec, () => {
-      setActiveVoiceIndex(null);
-    });
+    playSmoothClip(
+      url,
+      startSec,
+      durationSec,
+      () => {
+        setActiveVoiceIndex(null);
+      },
+      true
+    );
   };
 
   if (loading) {
@@ -401,7 +435,7 @@ export default function CousinGift() {
                     <button
                       onClick={() => {
                         playSfx("pop");
-                        triggerAudioForSlide(currentSlide, subIndex);
+                        triggerAudioForSlide(currentSlide, subIndex, true);
                       }}
                       className="flex items-center gap-1 rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold backdrop-blur-md hover:bg-white/30 shrink-0"
                     >
