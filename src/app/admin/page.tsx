@@ -44,10 +44,15 @@ export default function AdminPage() {
   };
 
   const fetchSlides = async () => {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("slides")
       .select("*")
       .order("sort_order", { ascending: true });
+
+    if (error) {
+      alert("Load error: " + error.message);
+      return;
+    }
     if (data) setSlides(data);
   };
 
@@ -76,7 +81,7 @@ export default function AdminPage() {
     e.preventDefault();
     setSaving(true);
 
-    await supabase.from("slides").insert({
+    const { error } = await supabase.from("slides").insert({
       sort_order: slides.length,
       type,
       bg_gradient: bgGradient,
@@ -90,18 +95,28 @@ export default function AdminPage() {
       characters: type === "characters" ? characters : [],
     });
 
+    setSaving(false);
+
+    if (error) {
+      alert("Failed to save slide: " + error.message);
+      return;
+    }
+
     setTitle("");
     setSubtitle("");
     setImageUrl("");
     setYoutubeUrl("");
     setStartSeconds(0);
     setCharacters([]);
-    setSaving(false);
     fetchSlides();
   };
 
   const deleteSlide = async (id: string) => {
-    await supabase.from("slides").delete().eq("id", id);
+    const { error } = await supabase.from("slides").delete().eq("id", id);
+    if (error) {
+      alert("Failed to delete slide: " + error.message);
+      return;
+    }
     fetchSlides();
   };
 
