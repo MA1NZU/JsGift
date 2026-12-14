@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef, useEffect, useCallback } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Volume2,
@@ -11,7 +11,19 @@ import {
   ChevronLeft,
   Music,
 } from "lucide-react";
-import { supabase, SlideRecord, SlideSubItem, extractYouTubeId } from "@/lib/supabase";
+import {
+  supabase,
+  SlideRecord,
+  SlideSubItem,
+  extractYouTubeId,
+} from "@/lib/supabase";
+
+declare global {
+  interface Window {
+    YT: any;
+    onYouTubeIframeAPIReady: () => void;
+  }
+}
 
 export default function CousinGift() {
   const [slides, setSlides] = useState<SlideRecord[]>([]);
@@ -21,9 +33,26 @@ export default function CousinGift() {
   const [subIndex, setSubIndex] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
   const [activeVoiceIndex, setActiveVoiceIndex] = useState<number | null>(null);
-  const [embedSrc, setEmbedSrc] = useState<string>("");
+  const [embedBlocked, setEmbedBlocked] = useState(false);
 
+  const playerRef = useRef<any>(null);
+  const playerReadyRef = useRef(false);
+  const fadeIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const stopTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const fadeOutEndTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const currentVolRef = useRef(0);
+  const isMutedRef = useRef(false);
+
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+    if (!playerRef.current || !playerReadyRef.current) return;
+    if (isMuted) {
+      playerRef.current.mute();
+    } else {
+      playerRef.current.unMute();
+      playerRef.current.setVolume(currentVolRef.current || 100);
+    }
+  }, [isMuted]);
 
   useEffect(() => {
     async function load() {
@@ -37,100 +66,182 @@ export default function CousinGift() {
     load();
   }, []);
 
-  const playYouTubeClip = useCallback(
-    (url: string, startSec: number, durationSec: number, onDone?: () => void) => {
-      if (stopTimerRef.current) clearTimeout(stopTimerRef.current);
-      const videoId = extractYouTubeId(url);
+  // Pre-initialize YouTube Player on page load so it's ready before "Tap to Open"
+  useEffect(() => {
+    const createPlayer = () => {
+      if (playerRef.current || !window.YT?.Player) return;
+      playerRef.current = new window.YT.Player("yt-smooth-player", {
+        height: "120",
+        width: "120",
+        playerVars: {
+          autoplay: 0,
+          controls: 0,
+          playsinline: 1,
+          rel: 0,
+          modestbranding: 1,
+        },
+        events: {
+          onReady: () => {
+            playerReadyRef.current = true;
+          },
+          onError: (e: any) => {
+            // 101 & 150 mean the video owner blocked playback on external websites
+            if (e?.data === 101 || e?.data === 150) {
+              setEmbedBlocked(true);
+            }
+          },
+        },
+      });
+    };
 
+    if (window.YT && window.YT.Player) {
+      createPlayer();
+    } else {
+      const existingScript = document.querySelector(
+        'script[src="https://youtube.com"]'
+      );
+      if (!existingScript) {
+        const tag = document.createElement("script");
+        tag.src = "https://youtube.com";
+        document.body.appendChild(tag);
+      }
+      window.onYouTubeIframeAPIReady = createPlayer;
+    }
+
+    return () => {
+      clearAllTimers();
+    };
+  }, []);
+
+  const clearAllTimers = () => {
+    if (fadeIntervalRef.current) clearInterval(fadeIntervalRef.current);
+    if (stopTimerRef.current) clearTimeout(stopTimerRef.current);
+    if (fadeOutEndTimerRef.current) clearTimeout(fadeOutEndTimerRef.current);
+  };
+
+  const fadeVolumeTo = (target: number, durationMs: number, onComplete?: () => void) => {
+    if (fadeIntervalRef.current) clearInterval(fadeIntervalRef.current);
+    if (!playerRef.current || !playerReadyRef.current) {
+      if (onComplete) onComplete();
+      return;
+    }
+
+    const startVol = currentVolRef.current;
+    const steps = 15;
+    const stepTime = Math.max(20, Math.floor(durationMs / steps));
+    let currentStep = 0;
+
+    fadeIntervalRef.current = setInterval(() => {
+      currentStep++;
+      const progress = currentStep / steps;
+      const nextVol = Math.round(startVol + (target - startVol) * progress);
+      currentVolRef.current = nextVol;
+
+      if (!isMutedRef.current) {
+        playerRef.current?.unMute?.();
+        playerRef.current?.setVolume?.(nextVol);
+      }
+
+      if (currentStep >= steps) {
+        if (fadeIntervalRef.current) clearInterval(fadeIntervalRef.current);
+        currentVolRef.current = target;
+        if (onComplete) onComplete();
+      }
+    }, stepTime);
+  };
+
+  const playSmoothClip = (
+    url: string,
+    startSec: number,
+    durationSec: number,
+    onDone?: () => void
+  ) => {
+    clearAllTimers();
+    setEmbedBlocked(false);
+
+    const videoId = extractYouTubeId(url);
+    const player = playerRef.current;
+
+    if (!player || !playerReadyRef.current) return;
+
+    const startNewTrack = () => {
       if (!videoId) {
-        setEmbedSrc("");
+        player.pauseVideo?.();
+        currentVolRef.current = 0;
         return;
       }
 
       const start = Math.max(0, Number(startSec) || 0);
-      const duration = Math.max(1, Number(durationSec) || 30);
-      const muteParam = isMuted ? 1 : 0;
+      const duration = Math.max(2, Number(durationSec) || 30);
 
-      // Add a timestamp cache-buster so clicking replay or switching items always restarts cleanly
-      setEmbedSrc(
-        `https://youtube.com{videoId}?autoplay=1&start=${start}&end=${
-          start + duration
-        }&mute=${muteParam}&playsinline=1&rel=0&t=${Date.now()}`
-      );
+      currentVolRef.current = 0;
+      player.setVolume(0);
+      if (isMutedRef.current) {
+        player.mute();
+      } else {
+        player.unMute();
+      }
+
+      player.loadVideoById({
+        videoId,
+        startSeconds: start,
+      });
+      player.playVideo();
+
+      // Smooth 800ms fade-in
+      fadeVolumeTo(100, 800);
+
+      // Begin smooth 800ms fade-out right before the clip finishes
+      const fadeOutDelay = Math.max(500, (duration - 0.8) * 1000);
+      fadeOutEndTimerRef.current = setTimeout(() => {
+        fadeVolumeTo(0, 750);
+      }, fadeOutDelay);
 
       stopTimerRef.current = setTimeout(() => {
-        setEmbedSrc("");
+        player.pauseVideo?.();
+        currentVolRef.current = 0;
         if (onDone) onDone();
       }, duration * 1000);
-    },
-    [isMuted]
-  );
+    };
 
-  const currentSlide = slides[currentIndex];
-  const subItems: SlideSubItem[] = Array.isArray(currentSlide?.characters)
-    ? currentSlide.characters
-    : [];
-
-  // Trigger audio automatically when changing main slides or inner carousel items
-  useEffect(() => {
-    if (!started || !currentSlide) return;
-    setActiveVoiceIndex(null);
-
-    if (currentSlide.type === "carousel" && subItems.length > 0) {
-      const activeItem = subItems[subIndex] || subItems[0];
-      if (activeItem?.youtubeUrl) {
-        playYouTubeClip(
-          activeItem.youtubeUrl,
-          activeItem.startSeconds,
-          activeItem.durationSeconds
-        );
-      } else if (currentSlide.youtube_url) {
-        playYouTubeClip(
-          currentSlide.youtube_url,
-          currentSlide.start_seconds,
-          currentSlide.duration_seconds
-        );
-      } else {
-        setEmbedSrc("");
-      }
-      return;
-    }
-
-    if (currentSlide.youtube_url) {
-      playYouTubeClip(
-        currentSlide.youtube_url,
-        currentSlide.start_seconds,
-        currentSlide.duration_seconds
-      );
+    // If audio is currently playing, fade it out quickly (350ms) before starting the next song
+    if (currentVolRef.current > 5) {
+      fadeVolumeTo(0, 350, startNewTrack);
     } else {
-      setEmbedSrc("");
-    }
-  }, [currentIndex, subIndex, started]);
-
-  // Update mute parameter on active iframe if toggled
-  useEffect(() => {
-    if (!embedSrc) return;
-    setEmbedSrc((prev) =>
-      prev.replace(/mute=[01]/, `mute=${isMuted ? 1 : 0}`)
-    );
-  }, [isMuted]);
-
-  const handleOpenGift = () => {
-    setStarted(true);
-    setSubIndex(0);
-    const first = slides[0];
-    if (!first) return;
-    const firstSub = Array.isArray(first.characters) ? first.characters[0] : null;
-    if (first.type === "carousel" && firstSub?.youtubeUrl) {
-      playYouTubeClip(firstSub.youtubeUrl, firstSub.startSeconds, firstSub.durationSeconds);
-    } else if (first.youtube_url) {
-      playYouTubeClip(first.youtube_url, first.start_seconds, first.duration_seconds);
+      startNewTrack();
     }
   };
 
-  const goToSlide = (nextIdx: number) => {
+  const triggerAudioForSlide = (slide: SlideRecord | undefined, itemIdx = 0) => {
+    if (!slide) return;
+    const items: SlideSubItem[] = Array.isArray(slide.characters) ? slide.characters : [];
+    if (slide.type === "carousel" && items.length > 0) {
+      const chosen = items[itemIdx] || items[0];
+      if (chosen?.youtubeUrl) {
+        playSmoothClip(chosen.youtubeUrl, chosen.startSeconds, chosen.durationSeconds);
+        return;
+      }
+    }
+    playSmoothClip(slide.youtube_url, slide.start_seconds, slide.duration_seconds);
+  };
+
+  const handleOpenGift = () => {
+    setStarted(true);
+    setCurrentIndex(0);
+    setSubIndex(0);
+    triggerAudioForSlide(slides[0], 0);
+  };
+
+  const handleChangeSlide = (nextIdx: number) => {
+    setActiveVoiceIndex(null);
     setSubIndex(0);
     setCurrentIndex(nextIdx);
+    triggerAudioForSlide(slides[nextIdx], 0);
+  };
+
+  const handleChangeCarouselItem = (nextSubIdx: number) => {
+    setSubIndex(nextSubIdx);
+    triggerAudioForSlide(slides[currentIndex], nextSubIdx);
   };
 
   const playCharacterVoice = (
@@ -140,7 +251,7 @@ export default function CousinGift() {
     idx: number
   ) => {
     setActiveVoiceIndex(idx);
-    playYouTubeClip(url, startSec, durationSec, () => {
+    playSmoothClip(url, startSec, durationSec, () => {
       setActiveVoiceIndex(null);
     });
   };
@@ -167,6 +278,10 @@ export default function CousinGift() {
     );
   }
 
+  const currentSlide = slides[currentIndex];
+  const subItems: SlideSubItem[] = Array.isArray(currentSlide?.characters)
+    ? currentSlide.characters
+    : [];
   const activeCarouselItem =
     currentSlide?.type === "carousel" && subItems.length > 0
       ? subItems[subIndex] || subItems[0]
@@ -174,16 +289,10 @@ export default function CousinGift() {
 
   return (
     <main className="relative flex min-h-screen w-full items-center justify-center bg-black text-white overflow-hidden select-none">
-      {/* In-Viewport Invisible YouTube IFrame so browsers never block audio */}
-      {embedSrc && (
-        <iframe
-          key={embedSrc}
-          src={embedSrc}
-          allow="autoplay; encrypted-media"
-          className="pointer-events-none fixed bottom-0 right-0 h-10 w-10 opacity-0"
-          title="Background Audio"
-        />
-      )}
+      {/* Visible-Viewport 1px YouTube Player so mobile & desktop browsers never block audio */}
+      <div className="pointer-events-none fixed bottom-2 right-2 h-2 w-2 overflow-hidden opacity-[0.01]">
+        <div id="yt-smooth-player" />
+      </div>
 
       <div className="relative h-[100dvh] w-full max-w-md overflow-hidden sm:h-[820px] sm:rounded-3xl sm:border sm:border-white/15 shadow-2xl">
         {!started ? (
@@ -193,7 +302,7 @@ export default function CousinGift() {
             </h1>
             <button
               onClick={handleOpenGift}
-              className="flex items-center gap-2 rounded-full bg-emerald-400 px-8 py-4 text-base font-bold text-black transition hover:scale-105"
+              className="flex items-center gap-2 rounded-full bg-emerald-400 px-8 py-4 text-base font-bold text-black transition hover:scale-105 active:scale-95"
             >
               <Play className="h-5 w-5 fill-black" />
               Tap to Open
@@ -219,6 +328,7 @@ export default function CousinGift() {
                   </div>
                 ))}
               </div>
+
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold tracking-widest text-white/70 uppercase">
                   For You
@@ -226,21 +336,7 @@ export default function CousinGift() {
                 <div className="flex items-center gap-2">
                   {(currentSlide.youtube_url || activeCarouselItem?.youtubeUrl) && (
                     <button
-                      onClick={() => {
-                        if (activeCarouselItem?.youtubeUrl) {
-                          playYouTubeClip(
-                            activeCarouselItem.youtubeUrl,
-                            activeCarouselItem.startSeconds,
-                            activeCarouselItem.durationSeconds
-                          );
-                        } else {
-                          playYouTubeClip(
-                            currentSlide.youtube_url,
-                            currentSlide.start_seconds,
-                            currentSlide.duration_seconds
-                          );
-                        }
-                      }}
+                      onClick={() => triggerAudioForSlide(currentSlide, subIndex)}
                       className="flex items-center gap-1 rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold backdrop-blur-md hover:bg-white/30"
                     >
                       <Music className="h-3.5 w-3.5" /> Replay Song
@@ -259,6 +355,12 @@ export default function CousinGift() {
                   </button>
                 </div>
               </div>
+
+              {embedBlocked && (
+                <p className="rounded-xl bg-red-500/30 border border-red-400/40 px-3 py-2 text-xs text-red-100">
+                  This YouTube video blocks external playback—try a lyric or audio upload link instead.
+                </p>
+              )}
             </div>
 
             {/* Slide Body */}
@@ -277,7 +379,6 @@ export default function CousinGift() {
                   </span>
                 )}
 
-                {/* Standard Single-Item Slide */}
                 {currentSlide.type !== "carousel" && (
                   <>
                     {currentSlide.image_url && (
@@ -296,7 +397,6 @@ export default function CousinGift() {
                   </>
                 )}
 
-                {/* Multi-Item Carousel Slide with Inner Arrows */}
                 {currentSlide.type === "carousel" && activeCarouselItem && (
                   <div className="space-y-3">
                     <h2 className="text-2xl font-black leading-tight tracking-tight">
@@ -334,8 +434,8 @@ export default function CousinGift() {
                         <div className="flex items-center justify-between pt-2 border-t border-white/10">
                           <button
                             onClick={() =>
-                              setSubIndex((prev) =>
-                                prev === 0 ? subItems.length - 1 : prev - 1
+                              handleChangeCarouselItem(
+                                subIndex === 0 ? subItems.length - 1 : subIndex - 1
                               )
                             }
                             className="flex items-center gap-1 rounded-full bg-white/15 px-3 py-1.5 text-xs font-bold hover:bg-white/25"
@@ -347,8 +447,8 @@ export default function CousinGift() {
                           </span>
                           <button
                             onClick={() =>
-                              setSubIndex((prev) =>
-                                prev === subItems.length - 1 ? 0 : prev + 1
+                              handleChangeCarouselItem(
+                                subIndex === subItems.length - 1 ? 0 : subIndex + 1
                               )
                             }
                             className="flex items-center gap-1 rounded-full bg-white/15 px-3 py-1.5 text-xs font-bold hover:bg-white/25"
@@ -361,7 +461,6 @@ export default function CousinGift() {
                   </div>
                 )}
 
-                {/* Character Voiceline Cards */}
                 {currentSlide.type === "characters" && subItems.length > 0 && (
                   <div className="mt-1 flex flex-col gap-2.5">
                     {subItems.map((char, idx) => {
@@ -414,7 +513,7 @@ export default function CousinGift() {
 
                 {currentSlide.type === "outro" && (
                   <button
-                    onClick={() => goToSlide(0)}
+                    onClick={() => handleChangeSlide(0)}
                     className="mt-2 flex w-fit items-center gap-2 rounded-full bg-white px-6 py-3 text-sm font-bold text-black transition hover:scale-105"
                   >
                     <RotateCcw className="h-4 w-4" />
@@ -427,7 +526,7 @@ export default function CousinGift() {
             {/* Main Slide Navigation */}
             <div className="z-20 flex items-center justify-between pt-3">
               <button
-                onClick={() => goToSlide(Math.max(0, currentIndex - 1))}
+                onClick={() => handleChangeSlide(Math.max(0, currentIndex - 1))}
                 disabled={currentIndex === 0}
                 className="flex items-center gap-1 rounded-full bg-white/10 px-4 py-2 text-sm font-semibold disabled:opacity-25"
               >
@@ -439,7 +538,7 @@ export default function CousinGift() {
               </span>
               <button
                 onClick={() =>
-                  goToSlide(Math.min(slides.length - 1, currentIndex + 1))
+                  handleChangeSlide(Math.min(slides.length - 1, currentIndex + 1))
                 }
                 disabled={currentIndex === slides.length - 1}
                 className="flex items-center gap-1 rounded-full bg-white px-5 py-2 text-sm font-bold text-black disabled:opacity-25"
