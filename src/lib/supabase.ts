@@ -1,9 +1,12 @@
 import { createClient } from "@supabase/supabase-js";
 
-export const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-);
+const rawUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim();
+const rawKey = (process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "").trim();
+
+const supabaseUrl = rawUrl.startsWith("http") ? rawUrl : "https://supabase.co";
+const supabaseAnonKey = rawKey.length > 0 ? rawKey : "placeholder-anon-key";
+
+export const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 export interface CharacterItem {
   name: string;
