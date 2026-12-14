@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Volume2, VolumeX, Play, RotateCcw, ChevronRight, ChevronLeft } from "lucide-react";
-import { supabase, SlideRecord, extractYouTubeId } from "@/lib/supabase";
+import { Volume2, VolumeX, Play, RotateCcw, ChevronRight, ChevronLeft, Music } from "lucide-react";
+import { supabase, SlideRecord } from "@/lib/supabase";
 
 declare global {
   interface Window {
@@ -12,13 +12,23 @@ declare global {
   }
 }
 
-export default function CousinWrapped() {
+function getCleanYouTubeId(url: string): string | null {
+  if (!url) return null;
+  const match = url.match(
+    /(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/|v\/)|music\.youtube\.com\/watch\?v=)([a-zA-Z0-9_-]{11})/
+  );
+  return match ? match[1] : null;
+}
+
+export default function CousinGift() {
   const [slides, setSlides] = useState<SlideRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [started, setStarted] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
   const [activeVoiceIndex, setActiveVoiceIndex] = useState<number | null>(null);
+  const [playerReady, setPlayerReady] = useState(false);
+  const [isPlayingAudio, setIsPlayingAudio] = useState(false);
 
   const playerRef = useRef<any>(null);
   const stopTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -36,54 +46,91 @@ export default function CousinWrapped() {
     load();
   }, []);
 
-  // Load YouTube IFrame API
+  // Initialize YouTube IFrame API
   useEffect(() => {
-    if (window.YT) return;
-    const tag = document.createElement("script");
-    tag.src = "https://youtube.com";
-    document.body.appendChild(tag);
-
-    window.onYouTubeIframeAPIReady = () => {
-      playerRef.current = new window.YT.Player("yt-hidden-player", {
-        height: "0",
-        width: "0",
-        playerVars: { autoplay: 0, controls: 0, playsinline: 1 },
+    const initPlayer = () => {
+      if (playerRef.current) return;
+      playerRef.current = new window.YT.Player("yt-audio-player", {
+        height: "200",
+        width: "200",
+        playerVars: {
+          autoplay: 0,
+          controls: 0,
+          playsinline: 1,
+          rel: 0,
+          origin: typeof window !== "undefined" ? window.location.origin : "",
+        },
+        events: {
+          onReady: () => {
+            setPlayerReady(true);
+          },
+          onStateChange: (event: any) => {
+            // 1 = PLAYING, 2 = PAUSED, 0 = ENDED
+            if (event.data === 1) {
+              setIsPlayingAudio(true);
+            } else if (event.data === 2 || event.data === 0) {
+              setIsPlayingAudio(false);
+            }
+          },
+        },
       });
+    };
+
+    if (window.YT && window.YT.Player) {
+      initPlayer();
+    } else {
+      const tag = document.createElement("script");
+      tag.src = "https://youtube.com";
+      document.body.appendChild(tag);
+      window.onYouTubeIframeAPIReady = initPlayer;
+    }
+
+    return () => {
+      if (stopTimerRef.current) clearTimeout(stopTimerRef.current);
     };
   }, []);
 
-  const playYouTubeClip = (url: string, startSec: number, durationSec: number, onDone?: () => void) => {
-    if (stopTimerRef.current) clearTimeout(stopTimerRef.current);
-    const videoId = extractYouTubeId(url);
+  const playYouTubeClip = useCallback(
+    (url: string, startSec: number, durationSec: number, onDone?: () => void) => {
+      if (stopTimerRef.current) clearTimeout(stopTimerRef.current);
+      const videoId = getCleanYouTubeId(url);
 
-    if (!videoId || !playerRef.current?.loadVideoById) {
-      if (playerRef.current?.stopVideo) playerRef.current.stopVideo();
-      return;
-    }
+      if (!videoId || !playerRef.current?.loadVideoById) {
+        if (playerRef.current?.stopVideo) {
+          playerRef.current.stopVideo();
+          setIsPlayingAudio(false);
+        }
+        return;
+      }
 
-    playerRef.current.loadVideoById({
-      videoId,
-      startSeconds: startSec,
-    });
+      playerRef.current.loadVideoById({
+        videoId,
+        startSeconds: Number(startSec) || 0,
+      });
 
-    if (isMuted) {
-      playerRef.current.mute();
-    } else {
-      playerRef.current.unMute();
-      playerRef.current.setVolume(100);
-    }
+      if (isMuted) {
+        playerRef.current.mute();
+      } else {
+        playerRef.current.unMute();
+        playerRef.current.setVolume(100);
+      }
 
-    stopTimerRef.current = setTimeout(() => {
-      playerRef.current?.pauseVideo();
-      if (onDone) onDone();
-    }, durationSec * 1000);
-  };
+      playerRef.current.playVideo();
+
+      stopTimerRef.current = setTimeout(() => {
+        playerRef.current?.pauseVideo();
+        setIsPlayingAudio(false);
+        if (onDone) onDone();
+      }, (Number(durationSec) || 30) * 1000);
+    },
+    [isMuted]
+  );
 
   const currentSlide = slides[currentIndex];
 
-  // Play slide's YouTube segment when advancing slides
+  // Play slide's YouTube segment when advancing slides or once player finishes loading
   useEffect(() => {
-    if (!started || !currentSlide) return;
+    if (!started || !currentSlide || !playerReady) return;
     setActiveVoiceIndex(null);
 
     if (currentSlide.youtube_url) {
@@ -94,13 +141,31 @@ export default function CousinWrapped() {
       );
     } else {
       playerRef.current?.pauseVideo?.();
+      setIsPlayingAudio(false);
     }
-  }, [currentIndex, started]);
+  }, [currentIndex, started, playerReady, currentSlide, playYouTubeClip]);
 
   useEffect(() => {
     if (!playerRef.current?.mute) return;
-    isMuted ? playerRef.current.mute() : playerRef.current.unMute();
+    if (isMuted) {
+      playerRef.current.mute();
+    } else {
+      playerRef.current.unMute();
+      playerRef.current.setVolume(100);
+    }
   }, [isMuted]);
+
+  const handleOpenGift = () => {
+    setStarted(true);
+    // Unlock audio directly inside the user's click event
+    if (playerReady && slides[0]?.youtube_url) {
+      playYouTubeClip(
+        slides[0].youtube_url,
+        slides[0].start_seconds || 0,
+        slides[0].duration_seconds || 30
+      );
+    }
+  };
 
   const playCharacterVoice = (url: string, startSec: number, durationSec: number, idx: number) => {
     setActiveVoiceIndex(idx);
@@ -112,7 +177,7 @@ export default function CousinWrapped() {
   if (loading) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-black text-white">
-        <p className="text-sm tracking-widest uppercase text-white/60">Loading Wrapped...</p>
+        <p className="text-sm tracking-widest uppercase text-white/60">Loading Your Gift...</p>
       </main>
     );
   }
@@ -130,23 +195,23 @@ export default function CousinWrapped() {
 
   return (
     <main className="relative flex min-h-screen w-full items-center justify-center bg-black text-white overflow-hidden select-none">
-      {/* Hidden YouTube Player */}
-      <div className="pointer-events-none fixed -left-[9999px] opacity-0">
-        <div id="yt-hidden-player" />
+      {/* In-Viewport Invisible YouTube Player (prevents browser background-tab throttling) */}
+      <div className="pointer-events-none fixed bottom-0 right-0 h-1 w-1 overflow-hidden opacity-0">
+        <div id="yt-audio-player" />
       </div>
 
       <div className="relative h-[100dvh] w-full max-w-md overflow-hidden sm:h-[820px] sm:rounded-3xl sm:border sm:border-white/15 shadow-2xl">
         {!started ? (
           <div className="flex h-full flex-col items-center justify-center bg-gradient-to-br from-emerald-500 via-zinc-900 to-black p-8 text-center">
             <span className="mb-4 rounded-full bg-white/15 px-4 py-1 text-xs font-bold tracking-widest uppercase">
-              Sound On Recommended
+              Turn Your Sound On
             </span>
-            <h1 className="mb-3 text-4xl font-black tracking-tight">Ready for Your Wrapped?</h1>
+            <h1 className="mb-3 text-4xl font-black tracking-tight">A Little Gift For You</h1>
             <p className="mb-8 text-sm text-white/75">
-              I made a custom year-in-review just for you—complete with songs, photos, and voicelines.
+              I put together something special just for you—complete with songs, photos, and voicelines.
             </p>
             <button
-              onClick={() => setStarted(true)}
+              onClick={handleOpenGift}
               className="flex items-center gap-2 rounded-full bg-emerald-400 px-8 py-4 text-base font-bold text-black transition hover:scale-105"
             >
               <Play className="h-5 w-5 fill-black" />
@@ -165,13 +230,30 @@ export default function CousinWrapped() {
                 ))}
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold tracking-widest text-white/70 uppercase">Cousin Wrapped</span>
-                <button
-                  onClick={() => setIsMuted(!isMuted)}
-                  className="rounded-full bg-black/30 p-2 backdrop-blur-md hover:bg-black/50"
-                >
-                  {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-                </button>
+                <span className="text-xs font-bold tracking-widest text-white/70 uppercase">For You</span>
+                <div className="flex items-center gap-2">
+                  {currentSlide.youtube_url && !isPlayingAudio && (
+                    <button
+                      onClick={() =>
+                        playYouTubeClip(
+                          currentSlide.youtube_url,
+                          currentSlide.start_seconds || 0,
+                          currentSlide.duration_seconds || 30
+                        )
+                      }
+                      className="flex items-center gap-1 rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold backdrop-blur-md hover:bg-white/30"
+                    >
+                      <Music className="h-3.5 w-3.5" /> Play Song
+                    </button>
+                  )}
+                  <button
+                    onClick={() => setIsMuted(!isMuted)}
+                    className="rounded-full bg-black/30 p-2 backdrop-blur-md hover:bg-black/50"
+                    aria-label="Toggle Mute"
+                  >
+                    {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -253,7 +335,7 @@ export default function CousinWrapped() {
                     className="mt-2 flex w-fit items-center gap-2 rounded-full bg-white px-6 py-3 text-sm font-bold text-black transition hover:scale-105"
                   >
                     <RotateCcw className="h-4 w-4" />
-                    Replay Wrapped
+                    Replay Gift
                   </button>
                 )}
               </motion.div>
