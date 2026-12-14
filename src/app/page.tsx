@@ -18,24 +18,103 @@ import {
   extractYouTubeId,
 } from "@/lib/supabase";
 
+type SfxType = "open" | "next" | "back" | "pop";
+
 export default function CousinGift() {
   const [slides, setSlides] = useState<SlideRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [started, setStarted] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [subIndex, setSubIndex] = useState(0);
+  const [volume, setVolume] = useState(45);
   const [isMuted, setIsMuted] = useState(false);
   const [activeVoiceIndex, setActiveVoiceIndex] = useState<number | null>(null);
   const [iframeUrl, setIframeUrl] = useState<string>("");
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
   const fadeIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const stopTimerRef = useRef<NodeJS.Timeout | null>(null);
   const fadeOutEndTimerRef = useRef<NodeJS.Timeout | null>(null);
   const currentVolRef = useRef(0);
+  const maxVolRef = useRef(45);
   const isMutedRef = useRef(false);
 
-  const sendYTCommand = (func: string, args: any[] = []) => {
+  // Lightweight synthesized SFX via Web Audio API (instant, zero latency)
+  const playSfx = (type: SfxType) => {
+    if (isMutedRef.current || maxVolRef.current === 0) return;
+    try {
+      const AudioCtx =
+        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!audioCtxRef.current) {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === "suspended") ctx.resume();
+
+      const now = ctx.currentTime;
+      const masterGain = (maxVolRef.current / 100) * 0.25;
+
+      if (type === "open") {
+        // Warm 3-note rising chime (C5 - E5 - G5)
+        const notes = [523.25, 659.25, 783.99];
+        notes.forEach((freq, i) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(freq, now + i * 0.08);
+
+          gain.gain.setValueAtTime(0.001, now + i * 0.08);
+          gain.gain.exponentialRampToValueAtTime(masterGain, now + i * 0.08 + 0.03);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.08 + 0.45);
+
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + i * 0.08);
+          osc.stop(now + i * 0.08 + 0.48);
+        });
+      } else if (type === "next" || type === "back") {
+        // Soft airy slide sweep
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "triangle";
+        const startFreq = type === "next" ? 260 : 420;
+        const endFreq = type === "next" ? 520 : 240;
+
+        osc.frequency.setValueAtTime(startFreq, now);
+        osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.14);
+
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.exponentialRampToValueAtTime(masterGain * 0.7, now + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.18);
+      } else if (type === "pop") {
+        // Crisp bubbly tap pop
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(480, now);
+        osc.frequency.exponentialRampToValueAtTime(880, now + 0.07);
+
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.exponentialRampToValueAtTime(masterGain * 0.85, now + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.1);
+      }
+    } catch {
+      // Ignore audio context restrictions if blocked
+    }
+  };
+
+  const sendYTCommand = (func: string, args: unknown[] = []) => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
     win.postMessage(
@@ -45,14 +124,18 @@ export default function CousinGift() {
   };
 
   useEffect(() => {
+    maxVolRef.current = volume;
     isMutedRef.current = isMuted;
-    if (isMuted) {
+
+    if (isMuted || volume === 0) {
       sendYTCommand("mute");
     } else {
       sendYTCommand("unMute");
-      sendYTCommand("setVolume", [currentVolRef.current || 100]);
+      if (fadeIntervalRef.current) clearInterval(fadeIntervalRef.current);
+      currentVolRef.current = volume;
+      sendYTCommand("setVolume", [volume]);
     }
-  }, [isMuted]);
+  }, [volume, isMuted]);
 
   useEffect(() => {
     async function load() {
@@ -91,7 +174,7 @@ export default function CousinGift() {
       const nextVol = Math.round(startVol + (target - startVol) * progress);
       currentVolRef.current = nextVol;
 
-      if (!isMutedRef.current) {
+      if (!isMutedRef.current && maxVolRef.current > 0) {
         sendYTCommand("unMute");
         sendYTCommand("setVolume", [nextVol]);
       }
@@ -114,7 +197,7 @@ export default function CousinGift() {
     const videoId = extractYouTubeId(url);
 
     if (!videoId) {
-      if (iframeUrl && currentVolRef.current > 5) {
+      if (iframeUrl && currentVolRef.current > 2) {
         fadeVolumeTo(0, 350, () => setIframeUrl(""));
       } else {
         setIframeUrl("");
@@ -134,21 +217,21 @@ export default function CousinGift() {
         enablejsapi: "1",
         start: String(start),
         end: String(start + duration),
-        mute: isMutedRef.current ? "1" : "0",
+        mute: isMutedRef.current || maxVolRef.current === 0 ? "1" : "0",
         playsinline: "1",
         rel: "0",
         t: String(Date.now()),
       });
       setIframeUrl(`${embedBase}${videoId}?${params.toString()}`);
 
-      // Begin smooth fade-in once iframe connects
       setTimeout(() => {
         sendYTCommand("setVolume", [0]);
-        if (!isMutedRef.current) sendYTCommand("unMute");
-        fadeVolumeTo(100, 900);
+        if (!isMutedRef.current && maxVolRef.current > 0) {
+          sendYTCommand("unMute");
+          fadeVolumeTo(maxVolRef.current, 900);
+        }
       }, 500);
 
-      // Smooth fade-out right before clip finishes
       const fadeOutDelay = Math.max(800, (duration - 0.9) * 1000);
       fadeOutEndTimerRef.current = setTimeout(() => {
         fadeVolumeTo(0, 800);
@@ -161,7 +244,7 @@ export default function CousinGift() {
       }, duration * 1000);
     };
 
-    if (iframeUrl && currentVolRef.current > 5) {
+    if (iframeUrl && currentVolRef.current > 2) {
       fadeVolumeTo(0, 350, launchIframe);
     } else {
       launchIframe();
@@ -192,13 +275,15 @@ export default function CousinGift() {
   };
 
   const handleOpenGift = () => {
+    playSfx("open");
     setStarted(true);
     setCurrentIndex(0);
     setSubIndex(0);
     triggerAudioForSlide(slides[0], 0);
   };
 
-  const handleChangeSlide = (nextIdx: number) => {
+  const handleChangeSlide = (nextIdx: number, sfx: SfxType = "next") => {
+    playSfx(sfx);
     setActiveVoiceIndex(null);
     setSubIndex(0);
     setCurrentIndex(nextIdx);
@@ -206,6 +291,7 @@ export default function CousinGift() {
   };
 
   const handleChangeCarouselItem = (nextSubIdx: number) => {
+    playSfx("pop");
     setSubIndex(nextSubIdx);
     triggerAudioForSlide(slides[currentIndex], nextSubIdx);
   };
@@ -216,6 +302,7 @@ export default function CousinGift() {
     durationSec: number,
     idx: number
   ) => {
+    playSfx("pop");
     setActiveVoiceIndex(idx);
     playSmoothClip(url, startSec, durationSec, () => {
       setActiveVoiceIndex(null);
@@ -257,7 +344,6 @@ export default function CousinGift() {
 
   return (
     <main className="relative flex min-h-screen w-full items-center justify-center bg-black text-white overflow-hidden select-none">
-      {/* Direct YouTube Embed tucked behind the main card so browsers always play audio */}
       {iframeUrl && (
         <iframe
           ref={iframeRef}
@@ -287,7 +373,7 @@ export default function CousinGift() {
           <div
             className={`relative flex h-full flex-col justify-between bg-gradient-to-b ${currentSlide.bg_gradient} p-6 transition-colors duration-700`}
           >
-            {/* Top Progress & Controls */}
+            {/* Top Progress & Volume Controls */}
             <div className="z-20 space-y-3">
               <div className="flex gap-1.5">
                 {slides.map((s, idx) => (
@@ -304,31 +390,52 @@ export default function CousinGift() {
                 ))}
               </div>
 
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold tracking-widest text-white/70 uppercase">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold tracking-widest text-white/70 uppercase shrink-0">
                   For You
                 </span>
+
                 <div className="flex items-center gap-2">
                   {(currentSlide.youtube_url ||
                     activeCarouselItem?.youtubeUrl) && (
                     <button
-                      onClick={() => triggerAudioForSlide(currentSlide, subIndex)}
-                      className="flex items-center gap-1 rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold backdrop-blur-md hover:bg-white/30"
+                      onClick={() => {
+                        playSfx("pop");
+                        triggerAudioForSlide(currentSlide, subIndex);
+                      }}
+                      className="flex items-center gap-1 rounded-full bg-white/20 px-3 py-1.5 text-xs font-bold backdrop-blur-md hover:bg-white/30 shrink-0"
                     >
-                      <Music className="h-3.5 w-3.5" /> Replay Song
+                      <Music className="h-3.5 w-3.5" /> Replay
                     </button>
                   )}
-                  <button
-                    onClick={() => setIsMuted(!isMuted)}
-                    className="rounded-full bg-black/30 p-2 backdrop-blur-md hover:bg-black/50"
-                    aria-label="Toggle Mute"
-                  >
-                    {isMuted ? (
-                      <VolumeX className="h-4 w-4" />
-                    ) : (
-                      <Volume2 className="h-4 w-4" />
-                    )}
-                  </button>
+
+                  {/* Volume Slider + Mute Pill */}
+                  <div className="flex items-center gap-1.5 rounded-full bg-black/35 px-2.5 py-1.5 backdrop-blur-md">
+                    <button
+                      onClick={() => setIsMuted(!isMuted)}
+                      className="hover:opacity-80"
+                      aria-label="Toggle Mute"
+                    >
+                      {isMuted || volume === 0 ? (
+                        <VolumeX className="h-4 w-4 text-white/70" />
+                      ) : (
+                        <Volume2 className="h-4 w-4" />
+                      )}
+                    </button>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={isMuted ? 0 : volume}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setVolume(val);
+                        if (val > 0 && isMuted) setIsMuted(false);
+                      }}
+                      aria-label="Volume"
+                      className="h-1 w-16 cursor-pointer accent-white bg-white/30 rounded-lg"
+                    />
+                  </div>
                 </div>
               </div>
             </div>
@@ -487,7 +594,7 @@ export default function CousinGift() {
 
                 {currentSlide.type === "outro" && (
                   <button
-                    onClick={() => handleChangeSlide(0)}
+                    onClick={() => handleChangeSlide(0, "open")}
                     className="mt-2 flex w-fit items-center gap-2 rounded-full bg-white px-6 py-3 text-sm font-bold text-black transition hover:scale-105"
                   >
                     <RotateCcw className="h-4 w-4" />
@@ -500,7 +607,9 @@ export default function CousinGift() {
             {/* Main Slide Navigation */}
             <div className="z-20 flex items-center justify-between pt-3">
               <button
-                onClick={() => handleChangeSlide(Math.max(0, currentIndex - 1))}
+                onClick={() =>
+                  handleChangeSlide(Math.max(0, currentIndex - 1), "back")
+                }
                 disabled={currentIndex === 0}
                 className="flex items-center gap-1 rounded-full bg-white/10 px-4 py-2 text-sm font-semibold disabled:opacity-25"
               >
@@ -512,7 +621,10 @@ export default function CousinGift() {
               </span>
               <button
                 onClick={() =>
-                  handleChangeSlide(Math.min(slides.length - 1, currentIndex + 1))
+                  handleChangeSlide(
+                    Math.min(slides.length - 1, currentIndex + 1),
+                    "next"
+                  )
                 }
                 disabled={currentIndex === slides.length - 1}
                 className="flex items-center gap-1 rounded-full bg-white px-5 py-2 text-sm font-bold text-black disabled:opacity-25"
