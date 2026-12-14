@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
-import Script from "next/script";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Volume2,
@@ -19,20 +18,6 @@ import {
   extractYouTubeId,
 } from "@/lib/supabase";
 
-declare global {
-  interface Window {
-    YT: any;
-    onYouTubeIframeAPIReady: () => void;
-  }
-}
-
-interface PendingTrack {
-  url: string;
-  startSec: number;
-  durationSec: number;
-  onDone?: () => void;
-}
-
 export default function CousinGift() {
   const [slides, setSlides] = useState<SlideRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -41,26 +26,31 @@ export default function CousinGift() {
   const [subIndex, setSubIndex] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
   const [activeVoiceIndex, setActiveVoiceIndex] = useState<number | null>(null);
-  const [audioStatus, setAudioStatus] = useState<string>("");
-  const [ytScriptLoaded, setYtScriptLoaded] = useState(false);
+  const [iframeUrl, setIframeUrl] = useState<string>("");
 
-  const playerRef = useRef<any>(null);
-  const playerReadyRef = useRef(false);
-  const pendingTrackRef = useRef<PendingTrack | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const fadeIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const stopTimerRef = useRef<NodeJS.Timeout | null>(null);
   const fadeOutEndTimerRef = useRef<NodeJS.Timeout | null>(null);
   const currentVolRef = useRef(0);
   const isMutedRef = useRef(false);
 
+  const sendYTCommand = (func: string, args: any[] = []) => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage(
+      JSON.stringify({ event: "command", func, args }),
+      "*"
+    );
+  };
+
   useEffect(() => {
     isMutedRef.current = isMuted;
-    if (!playerRef.current || !playerReadyRef.current) return;
     if (isMuted) {
-      playerRef.current.mute();
+      sendYTCommand("mute");
     } else {
-      playerRef.current.unMute();
-      playerRef.current.setVolume(currentVolRef.current || 100);
+      sendYTCommand("unMute");
+      sendYTCommand("setVolume", [currentVolRef.current || 100]);
     }
   }, [isMuted]);
 
@@ -74,6 +64,7 @@ export default function CousinGift() {
       setLoading(false);
     }
     load();
+    return () => clearAllTimers();
   }, []);
 
   const clearAllTimers = () => {
@@ -88,10 +79,6 @@ export default function CousinGift() {
     onComplete?: () => void
   ) => {
     if (fadeIntervalRef.current) clearInterval(fadeIntervalRef.current);
-    if (!playerRef.current || !playerReadyRef.current) {
-      if (onComplete) onComplete();
-      return;
-    }
 
     const startVol = currentVolRef.current;
     const steps = 15;
@@ -105,8 +92,8 @@ export default function CousinGift() {
       currentVolRef.current = nextVol;
 
       if (!isMutedRef.current) {
-        playerRef.current?.unMute?.();
-        playerRef.current?.setVolume?.(nextVol);
+        sendYTCommand("unMute");
+        sendYTCommand("setVolume", [nextVol]);
       }
 
       if (currentStep >= steps) {
@@ -127,127 +114,59 @@ export default function CousinGift() {
     const videoId = extractYouTubeId(url);
 
     if (!videoId) {
-      setAudioStatus("");
-      if (playerRef.current && playerReadyRef.current) {
-        fadeVolumeTo(0, 350, () => {
-          playerRef.current?.pauseVideo?.();
-        });
-      }
-      return;
-    }
-
-    if (!playerRef.current || !playerReadyRef.current) {
-      pendingTrackRef.current = { url, startSec, durationSec, onDone };
-      setAudioStatus("Initializing audio...");
-      return;
-    }
-
-    const player = playerRef.current;
-
-    const startNewTrack = () => {
-      const start = Math.max(0, Number(startSec) || 0);
-      const duration = Math.max(2, Number(durationSec) || 30);
-
-      setAudioStatus("Playing");
-      currentVolRef.current = 0;
-      player.setVolume(0);
-      if (isMutedRef.current) {
-        player.mute();
+      if (iframeUrl && currentVolRef.current > 5) {
+        fadeVolumeTo(0, 350, () => setIframeUrl(""));
       } else {
-        player.unMute();
+        setIframeUrl("");
+        currentVolRef.current = 0;
       }
+      return;
+    }
 
-      player.loadVideoById({
-        videoId,
-        startSeconds: start,
+    const start = Math.max(0, Number(startSec) || 0);
+    const duration = Math.max(2, Number(durationSec) || 30);
+
+    const launchIframe = () => {
+      currentVolRef.current = 0;
+      const embedBase = ["https://www.", "youtube.com", "/embed/"].join("");
+      const params = new URLSearchParams({
+        autoplay: "1",
+        enablejsapi: "1",
+        start: String(start),
+        end: String(start + duration),
+        mute: isMutedRef.current ? "1" : "0",
+        playsinline: "1",
+        rel: "0",
+        t: String(Date.now()),
       });
-      player.playVideo();
+      setIframeUrl(`${embedBase}${videoId}?${params.toString()}`);
 
-      // Smooth 800ms fade-in
-      fadeVolumeTo(100, 800);
+      // Begin smooth fade-in once iframe connects
+      setTimeout(() => {
+        sendYTCommand("setVolume", [0]);
+        if (!isMutedRef.current) sendYTCommand("unMute");
+        fadeVolumeTo(100, 900);
+      }, 500);
 
-      // Smooth 800ms fade-out before clip finishes
-      const fadeOutDelay = Math.max(500, (duration - 0.8) * 1000);
+      // Smooth fade-out right before clip finishes
+      const fadeOutDelay = Math.max(800, (duration - 0.9) * 1000);
       fadeOutEndTimerRef.current = setTimeout(() => {
-        fadeVolumeTo(0, 750);
+        fadeVolumeTo(0, 800);
       }, fadeOutDelay);
 
       stopTimerRef.current = setTimeout(() => {
-        player.pauseVideo?.();
+        setIframeUrl("");
         currentVolRef.current = 0;
-        setAudioStatus("");
         if (onDone) onDone();
       }, duration * 1000);
     };
 
-    if (currentVolRef.current > 5) {
-      fadeVolumeTo(0, 350, startNewTrack);
+    if (iframeUrl && currentVolRef.current > 5) {
+      fadeVolumeTo(0, 350, launchIframe);
     } else {
-      startNewTrack();
+      launchIframe();
     }
   };
-
-  // Poll until window.YT.Player is available and mount immediately
-  useEffect(() => {
-    if (loading || slides.length === 0) return;
-
-    const tryInit = () => {
-      if (playerRef.current) return true;
-      if (typeof window !== "undefined" && window.YT && window.YT.Player) {
-        const el = document.getElementById("yt-smooth-player");
-        if (!el) return false;
-
-        playerRef.current = new window.YT.Player("yt-smooth-player", {
-          height: "200",
-          width: "200",
-          videoId: "PUV6mStF8AY",
-          playerVars: {
-            autoplay: 0,
-            controls: 0,
-            playsinline: 1,
-            rel: 0,
-            origin: window.location.origin,
-          },
-          events: {
-            onReady: () => {
-              playerReadyRef.current = true;
-              setAudioStatus("");
-              if (pendingTrackRef.current) {
-                const queued = pendingTrackRef.current;
-                pendingTrackRef.current = null;
-                playSmoothClip(
-                  queued.url,
-                  queued.startSec,
-                  queued.durationSec,
-                  queued.onDone
-                );
-              }
-            },
-            onError: (e: any) => {
-              if (e?.data === 101 || e?.data === 150) {
-                setAudioStatus("Video blocked by uploader—use a lyric/audio link");
-              } else {
-                setAudioStatus(`Audio error (${e?.data})—try another link`);
-              }
-            },
-          },
-        });
-        return true;
-      }
-      return false;
-    };
-
-    if (!tryInit()) {
-      const poll = setInterval(() => {
-        if (tryInit()) clearInterval(poll);
-      }, 250);
-      return () => clearInterval(poll);
-    }
-  }, [loading, slides.length, ytScriptLoaded]);
-
-  useEffect(() => {
-    return () => clearAllTimers();
-  }, []);
 
   const triggerAudioForSlide = (slide: SlideRecord | undefined, itemIdx = 0) => {
     if (!slide) return;
@@ -338,16 +257,17 @@ export default function CousinGift() {
 
   return (
     <main className="relative flex min-h-screen w-full items-center justify-center bg-black text-white overflow-hidden select-none">
-      <Script
-        src="https://youtube.com"
-        strategy="afterInteractive"
-        onLoad={() => setYtScriptLoaded(true)}
-      />
-
-      {/* Full-opacity 200x200 player tucked behind the main card so browsers never throttle it */}
-      <div className="pointer-events-none fixed bottom-4 right-4 z-0 h-[200px] w-[200px] overflow-hidden">
-        <div id="yt-smooth-player" />
-      </div>
+      {/* Direct YouTube Embed tucked behind the main card so browsers always play audio */}
+      {iframeUrl && (
+        <iframe
+          ref={iframeRef}
+          key={iframeUrl}
+          src={iframeUrl}
+          allow="autoplay; encrypted-media"
+          className="pointer-events-none fixed bottom-4 right-4 z-0 h-[200px] w-[200px]"
+          title="Song Player"
+        />
+      )}
 
       <div className="relative z-10 h-[100dvh] w-full max-w-md overflow-hidden bg-black sm:h-[820px] sm:rounded-3xl sm:border sm:border-white/15 shadow-2xl">
         {!started ? (
@@ -411,12 +331,6 @@ export default function CousinGift() {
                   </button>
                 </div>
               </div>
-
-              {audioStatus && audioStatus !== "Playing" && (
-                <p className="rounded-xl bg-black/40 border border-white/15 px-3 py-1.5 text-xs text-white/80">
-                  {audioStatus}
-                </p>
-              )}
             </div>
 
             {/* Slide Body */}
