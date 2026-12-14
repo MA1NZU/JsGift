@@ -134,7 +134,6 @@ export default function CousinGift() {
       return;
     }
 
-    // Queue track if YouTube API is still initializing
     if (!playerRef.current || !playerReadyRef.current) {
       pendingTrackRef.current = { url, startSec, durationSec, onDone };
       setAudioStatus("Loading audio...");
@@ -186,7 +185,6 @@ export default function CousinGift() {
     }
   };
 
-  // Load official YouTube IFrame Player API
   useEffect(() => {
     const createPlayer = () => {
       if (playerRef.current || !window.YT?.Player) return;
@@ -227,10 +225,10 @@ export default function CousinGift() {
     if (window.YT && window.YT.Player) {
       createPlayer();
     } else {
-      const apiUrl = "https://youtube.com";
-      if (!document.querySelector(`script[src="${apiUrl}"]`)) {
+      const apiSrc = ["https://www.", "youtube.com", "/iframe_api"].join("");
+      if (!document.querySelector(`script[src="${apiSrc}"]`)) {
         const tag = document.createElement("script");
-        tag.src = apiUrl;
+        tag.src = apiSrc;
         document.body.appendChild(tag);
       }
       window.onYouTubeIframeAPIReady = createPlayer;
@@ -330,7 +328,6 @@ export default function CousinGift() {
 
   return (
     <main className="relative flex min-h-screen w-full items-center justify-center bg-black text-white overflow-hidden select-none">
-      {/* 200x200 Invisible In-Viewport Player (meets YouTube's minimum size rule) */}
       <div className="pointer-events-none fixed bottom-0 right-0 h-[200px] w-[200px] overflow-hidden opacity-[0.001]">
         <div id="yt-smooth-player" />
       </div>
