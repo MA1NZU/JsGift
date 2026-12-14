@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
+import Script from "next/script";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Volume2,
@@ -41,6 +42,7 @@ export default function CousinGift() {
   const [isMuted, setIsMuted] = useState(false);
   const [activeVoiceIndex, setActiveVoiceIndex] = useState<number | null>(null);
   const [audioStatus, setAudioStatus] = useState<string>("");
+  const [ytScriptLoaded, setYtScriptLoaded] = useState(false);
 
   const playerRef = useRef<any>(null);
   const playerReadyRef = useRef(false);
@@ -136,7 +138,7 @@ export default function CousinGift() {
 
     if (!playerRef.current || !playerReadyRef.current) {
       pendingTrackRef.current = { url, startSec, durationSec, onDone };
-      setAudioStatus("Loading audio...");
+      setAudioStatus("Initializing audio...");
       return;
     }
 
@@ -185,58 +187,66 @@ export default function CousinGift() {
     }
   };
 
+  // Poll until window.YT.Player is available and mount immediately
   useEffect(() => {
-    const createPlayer = () => {
-      if (playerRef.current || !window.YT?.Player) return;
-      playerRef.current = new window.YT.Player("yt-smooth-player", {
-        height: "200",
-        width: "200",
-        playerVars: {
-          autoplay: 0,
-          controls: 0,
-          playsinline: 1,
-          rel: 0,
-        },
-        events: {
-          onReady: () => {
-            playerReadyRef.current = true;
-            if (pendingTrackRef.current) {
-              const queued = pendingTrackRef.current;
-              pendingTrackRef.current = null;
-              playSmoothClip(
-                queued.url,
-                queued.startSec,
-                queued.durationSec,
-                queued.onDone
-              );
-            }
-          },
-          onError: (e: any) => {
-            if (e?.data === 101 || e?.data === 150) {
-              setAudioStatus("Video blocked by uploader—use a lyric/audio link");
-            } else {
-              setAudioStatus("Audio unavailable for this link");
-            }
-          },
-        },
-      });
-    };
+    if (loading || slides.length === 0) return;
 
-    if (window.YT && window.YT.Player) {
-      createPlayer();
-    } else {
-      const apiSrc = ["https://www.", "youtube.com", "/iframe_api"].join("");
-      if (!document.querySelector(`script[src="${apiSrc}"]`)) {
-        const tag = document.createElement("script");
-        tag.src = apiSrc;
-        document.body.appendChild(tag);
+    const tryInit = () => {
+      if (playerRef.current) return true;
+      if (typeof window !== "undefined" && window.YT && window.YT.Player) {
+        const el = document.getElementById("yt-smooth-player");
+        if (!el) return false;
+
+        playerRef.current = new window.YT.Player("yt-smooth-player", {
+          height: "200",
+          width: "200",
+          videoId: "PUV6mStF8AY",
+          playerVars: {
+            autoplay: 0,
+            controls: 0,
+            playsinline: 1,
+            rel: 0,
+            origin: window.location.origin,
+          },
+          events: {
+            onReady: () => {
+              playerReadyRef.current = true;
+              setAudioStatus("");
+              if (pendingTrackRef.current) {
+                const queued = pendingTrackRef.current;
+                pendingTrackRef.current = null;
+                playSmoothClip(
+                  queued.url,
+                  queued.startSec,
+                  queued.durationSec,
+                  queued.onDone
+                );
+              }
+            },
+            onError: (e: any) => {
+              if (e?.data === 101 || e?.data === 150) {
+                setAudioStatus("Video blocked by uploader—use a lyric/audio link");
+              } else {
+                setAudioStatus(`Audio error (${e?.data})—try another link`);
+              }
+            },
+          },
+        });
+        return true;
       }
-      window.onYouTubeIframeAPIReady = createPlayer;
-    }
-
-    return () => {
-      clearAllTimers();
+      return false;
     };
+
+    if (!tryInit()) {
+      const poll = setInterval(() => {
+        if (tryInit()) clearInterval(poll);
+      }, 250);
+      return () => clearInterval(poll);
+    }
+  }, [loading, slides.length, ytScriptLoaded]);
+
+  useEffect(() => {
+    return () => clearAllTimers();
   }, []);
 
   const triggerAudioForSlide = (slide: SlideRecord | undefined, itemIdx = 0) => {
@@ -328,11 +338,18 @@ export default function CousinGift() {
 
   return (
     <main className="relative flex min-h-screen w-full items-center justify-center bg-black text-white overflow-hidden select-none">
-      <div className="pointer-events-none fixed bottom-0 right-0 h-[200px] w-[200px] overflow-hidden opacity-[0.001]">
+      <Script
+        src="https://youtube.com"
+        strategy="afterInteractive"
+        onLoad={() => setYtScriptLoaded(true)}
+      />
+
+      {/* Full-opacity 200x200 player tucked behind the main card so browsers never throttle it */}
+      <div className="pointer-events-none fixed bottom-4 right-4 z-0 h-[200px] w-[200px] overflow-hidden">
         <div id="yt-smooth-player" />
       </div>
 
-      <div className="relative h-[100dvh] w-full max-w-md overflow-hidden sm:h-[820px] sm:rounded-3xl sm:border sm:border-white/15 shadow-2xl">
+      <div className="relative z-10 h-[100dvh] w-full max-w-md overflow-hidden bg-black sm:h-[820px] sm:rounded-3xl sm:border sm:border-white/15 shadow-2xl">
         {!started ? (
           <div className="flex h-full flex-col items-center justify-center bg-gradient-to-br from-emerald-500 via-zinc-900 to-black p-8 text-center">
             <h1 className="mb-8 text-3xl font-black tracking-tight leading-snug">
